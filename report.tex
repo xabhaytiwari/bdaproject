@@ -1,0 +1,201 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,graphicx,booktabs,float,xcolor,tabularx}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt}
+% Your pipeline figure is used if present, then the report chart, else a marked box.
+\newcommand{\plot}[3][0.95]{%
+\begin{figure}[H]\centering
+\IfFileExists{outputs/figures/#2.png}{\includegraphics[width=#1\linewidth,height=0.42\textheight,keepaspectratio]{outputs/figures/#2.png}}{%
+\IfFileExists{charts/#2.png}{\includegraphics[width=#1\linewidth]{charts/#2.png}}{%
+\fbox{\parbox[c][2.2cm][c]{0.8\linewidth}{\centering Figure pending: copy \texttt{\detokenize{outputs/figures/#2.png}}}}}}
+\caption{#3}\end{figure}}
+\begin{document}
+\begin{titlepage}\centering
+\includegraphics[width=0.8\linewidth]{logo.png}\\[1cm]
+Artificial Intelligence and Data Science\\[1.5cm]
+{\LARGE\bfseries Demand and Tipping Behaviour in\\NYC Taxi Trips\par}\vspace{4mm}
+{\large An Exploratory Big Data Analysis with Apache Spark}\\[8mm]
+\textbf{Final Report}\\[1.5cm]
+\textbf{Course:} Big Data Analytics\\ \textbf{Instructor:} Dr.\ Vishal Sharma\\[1.5cm]
+\textbf{Team Members}\\[2mm]
+\begin{tabular}{ll}Abhay Tiwari&[AD23B1001]\\Prashant Kumar&[CS23B1058]\end{tabular}
+\vfill 24 December 2026
+\end{titlepage}
+
+\begin{abstract}
+We analysed New York City yellow taxi trips from January 2023 to December 2025 with Apache Spark. After cleaning, 120,597,560 trips remained. Snow days showed the largest drop in demand among the day types tested. K-means (k = 3) separated short Manhattan trips (83.7\%) from airport-heavy long trips (12.0\%) and a medium-length group (4.2\%). Tip percentage on card trips was hard to predict: gradient-boosted trees reached a test $R^2$ of 0.171. In the scalability study, about 40 times more rows increased run time by 2.4 to 9.4 times, depending on the job.
+\end{abstract}
+\tableofcontents
+\newpage
+
+\section{Introduction and Objectives}
+The NYC Taxi and Limousine Commission (TLC) publishes trip records that are large enough to need a distributed engine and rich enough for time-series, spatial, clustering and regression analysis. Our objectives were to build a cleaning pipeline, describe demand, find groups of similar trips, study tip percentage and benchmark the pipeline. The research questions were:
+\begin{description}
+\item[RQ1] How does demand vary by time and pickup zone or borough?
+\item[RQ2] Do holidays or severe weather shift demand?
+\item[RQ3] What distinct trip types exist?
+\item[RQ4] Which factors are associated with tip percentage, and how well can it be predicted?
+\end{description}
+
+\section{Data}
+We used the monthly yellow taxi Parquet files for 2023--2025 and the TLC taxi zone lookup [1], with daily weather for Central Park (station USW00094728) from NOAA [2] and the US federal holiday calendar. Data was downloaded on 24 December 2026. Cash tips are not recorded, and each record is a trip, not a person.
+
+\section{Method and Environment}
+The pipeline has seven scripts: download, cleaning, exploratory analysis, event comparison, clustering, tip modelling and benchmarking. Cleaning harmonises column names and types, applies the rules below in order and writes Parquet partitioned by year and month. A bad row is counted under the first rule it breaks.
+
+\begin{center}\begin{tabular}{ll}\toprule
+Rule & Row removed when\\\midrule
+Missing key field & timestamp, distance or fare is null\\
+Wrong month & pickup is outside the file's month\\
+Duration & under 1 minute or over 3 hours\\
+Distance & 0 miles or less, or over 100 miles\\
+Fare & \$0 or less, or over \$500\\
+Total or tip & total not positive, or tip negative\\
+Speed & average above 80 mph\\\bottomrule
+\end{tabular}\end{center}
+
+Runs used PySpark 4.3.0 in local mode on one Fedora Linux machine with 12 cores, Python 3.14 and 8 GB of Spark driver memory.
+
+\section{Data Quality}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrrr}\toprule
+Month (2023) & Rows in & Duration & Distance & Fare & Kept\\\midrule
+Jan & 3,066,766 & 36,372 & 23,111 & 20,555 & 2,986,541\\
+Feb & 2,913,955 & 34,702 & 20,040 & 20,203 & 2,838,820\\
+Mar & 3,403,766 & 41,894 & 23,627 & 23,933 & 3,313,959\\
+Apr & 3,288,250 & 39,977 & 16,609 & 24,556 & 3,206,861\\
+May & 3,513,649 & 42,939 & 20,644 & 26,336 & 3,423,512\\
+Jun & 3,307,234 & 40,687 & 21,993 & 26,238 & 3,218,131\\
+Jul & 2,907,108 & 38,097 & 25,758 & 26,277 & 2,816,799\\
+Aug & 2,824,209 & 36,495 & 34,099 & 26,772 & 2,726,706\\
+Sep & 2,846,722 & 35,891 & 75,667 & 24,956 & 2,710,062\\
+Oct & 3,522,285 & 43,572 & 93,770 & 31,308 & 3,353,420\\
+Nov & 3,339,715 & 41,880 & 76,537 & 31,247 & 3,189,908\\
+Dec & 3,376,567 & 43,393 & 45,200 & 36,990 & 3,250,819\\\bottomrule
+\end{tabular}
+\caption{Main removal counts for 2023. The other rules removed few rows. The full 36-month log is in \texttt{data\_quality\_log.csv}.}
+\end{table}
+Duration, distance and fare rules account for almost all removals. Distance removals rose sharply from September to November 2023; we did not investigate the cause. Cleaned trips per year were 37,035,538 (2023), 39,553,179 (2024) and 44,008,843 (2025).
+\plot{monthly_trips}{Cleaned trips per month, 2023--2025.}
+
+\section{RQ1: Demand Patterns}
+Demand is lowest at 04:00 (740,981 trips over three years) and climbs steeply through the morning, reaching 5,879,536 at 11:00.
+\plot{trips_by_hour}{Trips by pickup hour.}
+\plot{heatmap_weekday_hour}{Trips by weekday and hour.}
+\plot{trips_by_month}{Average daily trips by month of year.}
+Pickups are concentrated in Manhattan and at the two Queens airports. The three busiest zones, Upper East Side South, JFK Airport and Midtown Center, each had more than 5.5 million pickups.
+\plot[0.9]{top_zones}{Busiest pickup zones.}
+\plot[0.65]{map_pickups}{Pickups by zone (log scale).}
+
+\section{RQ2: Holidays and Weather}
+Each special day was compared with the median of ordinary days in the same year, month and weekday.
+\begin{table}[H]\centering
+\begin{tabular}{lrrr}\toprule
+Day type & Days & Median change & Mean change\\\midrule
+Snow ($\geq$ 25 mm) & 12 & $-7.0\%$ & $-12.1\%$\\
+Federal holiday & 33 & $-2.6\%$ & $-2.4\%$\\
+Freezing (max $\leq 0^\circ$C) & 26 & $-0.7\%$ & $-1.3\%$\\
+Heavy rain ($\geq$ 25 mm) & 35 & $+2.8\%$ & $+1.6\%$\\
+Hot (max $\geq 32^\circ$C) & 47 & $+4.3\%$ & $+3.7\%$\\\bottomrule
+\end{tabular}\caption{Change in daily trips against a typical day.}
+\end{table}
+\plot{event_effects}{Median change in demand by day type.}
+Snow is associated with the clearest fall in demand. The other effects are smaller. These are associations without significance tests, and one day can belong to several types. The holiday calendar flags observed dates, so 1 January 2023 (a Sunday) was not flagged but 2 January was. Major local events were not analysed.
+
+\section{RQ3: Trip Types}
+Features were hour (sine and cosine), log distance, log duration, fare per mile (capped at \$30), airport and weekend flags, and pickup and drop-off borough flags. They were standardised, and k from 3 to 8 was tested on a sample of about 500,000 trips. The best silhouette was at k = 3 (0.727, against at most 0.401 for larger k). The fitted model was then applied to all trips.
+\plot{kmeans_k_selection}{Choice of k.}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrr}\toprule
+ & Airport-heavy long & Short Manhattan & Medium, non-airport\\\midrule
+Trips & 14,526,810 & 100,990,494 & 5,080,256\\
+Share & 12.0\% & 83.7\% & 4.2\%\\
+Mean distance (miles) & 12.55 & 2.04 & 6.35\\
+Mean duration (min) & 37.3 & 13.4 & 29.4\\
+Mean fare (\$) & 53.22 & 14.48 & 30.64\\
+Fare per mile (\$) & 4.58 & 8.59 & 5.82\\
+Airport trips & 81.8\% & 0.0\% & 0.9\%\\
+Weekend trips & 27.7\% & 27.7\% & 34.6\%\\
+Pickup in Manhattan & 23.0\% & 99.2\% & 49.0\%\\
+Drop-off in Manhattan & 44.1\% & 98.5\% & 14.1\%\\\bottomrule
+\end{tabular}\caption{Cluster profiles.}
+\end{table}
+\plot{cluster_profiles}{Cluster profiles (relative colour, actual means).}
+\plot{cluster_hours}{Pickup hour within each cluster.}
+The clusters mainly reflect geography and trip length. At this k they do not isolate commute or night-out trips, which the proposal gave as possible examples.
+
+\section{RQ4: Tipping}
+The analysis uses card trips only, with tip percentage defined as tip / (total $-$ tip) and values outside 0--100\% excluded. Flex Fare and cash trips are not included.
+
+Mean tip varied little by weekday (17.3\% to 17.6\%). By hour, within 00:00--11:00, it ranged from 15.4\% at 05:00 to 17.7\% at 11:00. Differences by pickup borough were much larger: 17.7\% in Manhattan and 16.5\% in Queens, against 6.0\% in Brooklyn and 0.8\% in the Bronx. Manhattan supplies 89\% of the trips, so it dominates the overall figures. We did not test why boroughs differ.
+\plot{tip_by_pu_boro}{Mean tip percentage by pickup borough.}
+\plot{tip_by_hour}{Mean tip percentage by hour.}
+\plot[0.8]{tip_correlations}{Linear correlation of each feature with tip percentage.}
+
+Models were trained on a sample of about one million trips, using the earliest 80\% by pickup time for training and the latest 20\% for testing. Tip and total amounts were not used as features.
+\begin{table}[H]\centering
+\begin{tabular}{lrrr}\toprule
+Model & RMSE & $R^2$ & MAE\\\midrule
+Training-mean baseline & 7.73 & $-0.005$ & 5.63\\
+Linear regression & 7.28 & 0.108 & 5.33\\
+Gradient-boosted trees & 7.02 & 0.171 & 5.02\\\bottomrule
+\end{tabular}\caption{Test results, in percentage points of tip.}
+\end{table}
+\plot[0.8]{tip_feature_importance}{Feature importance from the gradient-boosted trees.}
+The trees improve on the baseline RMSE by about 9\%, but most variation in tips is not explained by the recorded trip features.
+
+\section{Scalability Study}
+Each timing is the median of three runs after one warm-up run.
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}\toprule
+Job (seconds) & 1 month & 6 months & 36 months & 36 vs 1\\
+Rows (millions) & 2.99 & 18.99 & 120.60 & $40.4\times$\\\midrule
+Full-scan aggregation & 0.15 & 0.12 & 0.37 & $2.4\times$\\
+Group by zone and hour & 0.20 & 0.20 & 0.70 & $3.6\times$\\
+Join with zone table & 0.36 & 0.43 & 1.70 & $4.8\times$\\
+K-means (10\% sample) & 1.48 & 3.39 & 13.91 & $9.4\times$\\\bottomrule
+\end{tabular}\caption{Run time against data size.}
+\end{table}
+\plot{bench_data_size}{Run time against rows.}
+Run time grew much more slowly than data size. Very short jobs barely changed between 1 and 6 months, which suggests that fixed overhead and timing noise dominate there. K-means grew fastest.
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrrr}\toprule
+Speed-up (6 months) & 1 core & 2 cores & 4 cores & 12 cores\\\midrule
+Full-scan aggregation & 1.00 & 1.87 & 1.99 & 2.15\\
+Group by zone and hour & 1.00 & 1.87 & 2.54 & 1.89\\
+Join with zone table & 1.00 & 1.82 & 2.40 & 3.86\\
+K-means (10\% sample) & 1.00 & 1.70 & 2.27 & 3.19\\\bottomrule
+\end{tabular}\caption{Speed-up relative to one core.}
+\end{table}
+\plot{bench_cores}{Speed-up against cores.}
+Two cores gave a speed-up of 1.7 to 1.9. Beyond that, returns fell: at 12 cores efficiency was between 16\% and 32\%. The group-by was slower on 12 cores than on 4.
+\plot{bench_format}{CSV against Parquet: read time and storage size.}
+\plot{bench_partitioning}{One-month query with and without partitioning.}
+\plot{bench_shuffle_partitions}{Effect of the number of shuffle partitions.}
+
+\section{Limitations}
+\begin{itemize}
+\item Cleaning thresholds are our own choices and were not tested for sensitivity.
+\item Tip results cover card trips only; clustering and models were fitted on samples.
+\item One weather station represents the whole city.
+\item Benchmarks come from one machine in local mode, so they do not measure cluster scaling.
+\end{itemize}
+
+\section{Conclusion and Next Steps}
+Spark processed three years of trips comfortably on one machine. Geography dominates both the trip clusters and the borough differences in tipping, while the tested features explain only a small part of tip percentage. Next steps would be to profile larger k for finer trip types, add zone-level and fare-rule features to the tip model, and repeat the benchmark on a cluster.
+
+\section{Team and Deliverables}
+As planned in the proposal, Abhay Tiwari led ingestion, benchmarking and exploratory analysis, Prashant Kumar led clustering and tip modelling, and report writing was shared. Both contributed to every phase. Deliverables are this report, the code repository with README, the data-quality log, and the result tables and figures.
+
+\section*{References}
+\addcontentsline{toc}{section}{References}
+[1] NYC Taxi and Limousine Commission. TLC Trip Record Data. \url{https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page} (accessed 24 December 2026).
+
+[2] NOAA National Centers for Environmental Information. Daily Summaries. \url{https://www.ncei.noaa.gov/} (accessed 24 December 2026).
+
+[3] Zaharia, M. et al. (2016). Apache Spark: a unified engine for big data processing. \emph{Communications of the ACM}, 59(11), 56--65.
+
+[4] Apache Software Foundation. Apache Spark documentation. \url{https://spark.apache.org/docs/latest/}
+\end{document}

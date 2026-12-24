@@ -1,0 +1,28 @@
+# Python virtual environment & cache
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Datasets & generated outputs
+data/
+outputs/
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# don't want to track generated charts or the compiled PDF
+charts/
+report.pdf
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
